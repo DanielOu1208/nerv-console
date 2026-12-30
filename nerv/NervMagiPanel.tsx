@@ -422,7 +422,7 @@ export function NervMagiPanel(props: NervMagiProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener that folds the panel on its shortcut
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || !event.shiftKey || event.altKey || event.code !== "KeyM") return;
+      if (event.repeat || !event.shiftKey || event.altKey || event.code !== "KeyU") return;
       if (event.metaKey === event.ctrlKey) return;
       event.preventDefault();
       event.stopPropagation();
@@ -440,7 +440,7 @@ export function NervMagiPanel(props: NervMagiProps) {
     <aside aria-label="MAGI" className="nerv-magi" data-folded={folded ? "" : undefined}>
       <SharedTooltipTrigger
         side="left"
-        label="Show the MAGI panel (⌘⇧M)"
+        label="Show the MAGI panel (⌘⇧U)"
         render={
           <button
             type="button"
@@ -464,7 +464,7 @@ export function NervMagiPanel(props: NervMagiProps) {
       </SharedTooltipTrigger>
       <div className="nerv-magi-body">
         <SharedTooltipTrigger
-          label="Shrink the MAGI panel (⌘⇧M)"
+          label="Shrink the MAGI panel (⌘⇧U)"
           render={
             <button
               type="button"
