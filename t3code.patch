@@ -1,0 +1,1067 @@
+diff --git a/apps/web/index.html b/apps/web/index.html
+index 1a4a0e5f78..4a093cfba3 100644
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -728,6 +728,14 @@
+         white-space: nowrap;
+       }
+     </style>
++    <style>
++      /* The console is always dark, whichever theme is saved. */
++      body,
++      #boot-shell {
++        background: #000 !important;
++        color: #f0690f !important;
++      }
++    </style>
+     <script>
+       // Desktop's preload injects branding before page scripts. Titling before the <title> below
+       // parses keeps Electron from reporting the web build's channel to the window first.
+diff --git a/apps/web/src/components/ChatMarkdown.tsx b/apps/web/src/components/ChatMarkdown.tsx
+index fb4f46d842..f5b3012e1a 100644
+--- a/apps/web/src/components/ChatMarkdown.tsx
++++ b/apps/web/src/components/ChatMarkdown.tsx
+@@ -1,3 +1,4 @@
++import { nervLead } from "../nerv/nervLead";
+ import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+ import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+@@ -1522,10 +1523,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
+     }
+     return <div {...props}>{children}</div>;
+   },
+-  p: function MarkdownParagraph({ node: _node, children, ...props }) {
++  p: function MarkdownParagraph({ node, children, ...props }) {
+     const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+     return (
+-      <p {...props}>
++      <p {...props} data-nerv-lead={nervLead(node)}>
+         {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+       </p>
+     );
+@@ -1566,10 +1567,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
+       <ol {...props} start={start} style={gutterStyle ? { ...style, ...gutterStyle } : style} />
+     );
+   },
+-  li: function MarkdownListItem({ node: _node, children, ...props }) {
++  li: function MarkdownListItem({ node, children, ...props }) {
+     const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+     return (
+-      <li {...props}>
++      <li {...props} data-nerv-lead={nervLead(node)}>
+         {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+       </li>
+     );
+@@ -2549,6 +2550,11 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
+           return node.properties.type === "checkbox"
+             ? withProperties(node, { readOnly: true })
+             : node;
++        case "p":
++        case "li": {
++          const lead = nervLead(node);
++          return lead ? withProperties(node, { dataNervLead: lead }) : node;
++        }
+         default:
+           return node;
+       }
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index c2dc3f3c38..7b8da494b8 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2,6 +2,18 @@ import {
+   composerRequiresModifier,
+   composerShortcutEmpty,
+ } from "@t3tools/client-runtime/composer-shortcut-context";
++import { NervAlertBanner } from "../nerv/NervAlertBanner";
++import { NervHive } from "../nerv/NervHive";
++import { NervMagiPanel } from "../nerv/NervMagiPanel";
++import { NERV_NOW_HEIGHT, NervNowBar } from "../nerv/NervNowBar";
++import { NERV_CONSOLE, NERV_OPERATOR_STYLE } from "../nerv/console";
++import {
++  countChangedFiles,
++  NERV_MODE,
++  nervAgentState,
++  nervPullRequest,
++  runDurationMs,
++} from "../nerv/nervMagiData";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+@@ -3059,6 +3071,15 @@ export default function ChatView(props: ChatViewProps) {
+             : {}),
+           ...(originLink.open === undefined ? {} : { open: openOriginStable }),
+         };
++  const nervAgent = nervAgentState({
++    approval: activePendingApproval !== null,
++    input: activePendingUserInput !== null || activeThreadShell?.hasPendingUserInput === true,
++    working: isWorking,
++    failed: timelineThreadError != null,
++    runStatus: activeActivityRun?.status ?? null,
++  });
++  const nervNowHeight =
++    NERV_CONSOLE && !embedded && isServerThread && nervAgent === "running" ? NERV_NOW_HEIGHT : 0;
+   const activeThreadHasCompactableConversation = hasCompactableConversation({
+     visibleTurnItems: serverConversationRows,
+     hasMoreHistory: serverThreadHistory.hasMoreHistory,
+@@ -4206,8 +4227,12 @@ export default function ChatView(props: ChatViewProps) {
+         style={
+           {
+             "--chat-header-height": embedded ? "0px" : "var(--workspace-topbar-height)",
++            ...NERV_OPERATOR_STYLE,
+           } as CSSProperties
+         }
++        data-nerv-console
++        data-embedded={embedded ? "" : undefined}
++        data-panel-open={rightPanelOpen ? "" : undefined}
+         inert={rightPanelMaximized}
+         onMouseUp={preventMiddleClickPasteOutsideEditable}
+       >
+@@ -4234,6 +4259,7 @@ export default function ChatView(props: ChatViewProps) {
+                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+               />
+             ) : null}
++            <NervAlertBanner currentThreadKey={activeThreadKey} />
+             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+             <ChatHeader
+@@ -4259,6 +4285,8 @@ export default function ChatView(props: ChatViewProps) {
+                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
+                 : {})}
+               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
++              nervBranch={activeThreadBranch}
++              nervHost={activeEnvironment?.label}
+             />
+           </header>
+         )}
+@@ -4420,7 +4448,7 @@ export default function ChatView(props: ChatViewProps) {
+                   anchorMessageId={timelineAnchorMessageId}
+                   onAnchorReady={onTimelineAnchorReadyStable}
+                   onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
+-                  contentInsetEndAdjustment={composerTimelineInset}
++                  contentInsetEndAdjustment={composerTimelineInset + nervNowHeight}
+                   liveFollowEnabled={timelineLiveFollowEnabled}
+                   onIsAtEndChange={onIsAtEndChangeStable}
+                   onViewportAttach={attachTimelineViewport}
+@@ -4436,7 +4464,7 @@ export default function ChatView(props: ChatViewProps) {
+ 
+               {showScrollToBottom && !isThreadFindActive && (
+                 <ScrollToEndButton
+-                  bottom={scrollToEndClearance + 4}
++                  bottom={scrollToEndClearance + nervNowHeight + 4}
+                   summary={scrollToEndSummary}
+                   onScrollToEnd={() => scrollToEnd(true)}
+                 />
+@@ -4907,6 +4935,44 @@ export default function ChatView(props: ChatViewProps) {
+             )}
+           </ThreadFindCanvas>
+         </div>
++        <NervHive
++          agent={nervAgent}
++          threadRef={isServerThread ? routeThreadDetailRef : null}
++          runId={activeActivityRun?.runId ?? null}
++        />
++        {nervNowHeight === 0 ? null : (
++          <NervNowBar
++            environmentId={detailsEnvironmentId}
++            threadRef={isServerThread ? routeThreadDetailRef : null}
++            runId={activeActivityRun?.runId ?? null}
++            workStartedAt={activeWorkStartedAt}
++            bottom={composerReservedHeight}
++          />
++        )}
++        {embedded ? null : (
++          <NervMagiPanel
++            environmentId={detailsEnvironmentId}
++            threadKey={activeThreadKey}
++            threadRef={isServerThread ? routeThreadDetailRef : null}
++            runId={activeActivityRun?.runId ?? null}
++            projectName={activeProject?.title ?? null}
++            mode={NERV_MODE[runtimeMode]}
++            changedFiles={countChangedFiles(turnDiffSummaries)}
++            pullRequest={nervPullRequest(visiblePullRequests)}
++            agent={nervAgent}
++            plan={detailsTaskList}
++            background={pendingBackgroundTasks}
++            workStartedAt={isWorking ? activeWorkStartedAt : null}
++            lastRunMs={runDurationMs(activeActivityRun)}
++            remote={environmentId !== primaryEnvironment?.environmentId}
++            contextWindow={activeContextWindow}
++            providerInstanceId={activeProviderInstanceId}
++            model={activeUsageModel}
++            sources={serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES}
++            cwd={gitCwd}
++            crowded={rightPanelOpen}
++          />
++        )}
+ 
+         {embedded ? null : (
+           <ChatTerminalDrawers
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 51e109708f..bb26c28b09 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -1,4 +1,7 @@
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
++import { NERV_CONSOLE } from "../nerv/console";
++import { NervSidebarTitle } from "../nerv/NervSidebarTitle";
++import { useNervThreadNumbers } from "../nerv/nervThreadNumbers";
+ import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
+ import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
+ import { attachSidebarTree } from "../lib/sidebarTree";
+@@ -563,7 +566,9 @@ function useSidebarThreads(input: {
+   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
+   // Folders already separate the work, so boring mode has no Working shelf.
+   const workingShelfEnabled =
+-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
++    // The console keeps running threads in the list, where their blue block shows the state.
++    useClientSettings((s) => s.sidebarWorkingShelfEnabled && !NERV_CONSOLE) &&
++    folderGroups === null;
+   const inboxReturnsVersion = useSyncExternalStore(
+     inboxReturns.subscribe,
+     inboxReturns.getSnapshot,
+@@ -1696,6 +1701,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
+   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
+ 
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed row order to the chat column, which numbers threads the same way
++  useEffect(() => {
++    useNervThreadNumbers.getState().publish(orderedRowKeys);
++  });
++
+   const jumpLabelByKey = (() => {
+     const mapping = new Map<string, string>();
+     for (const [index, rowKey] of orderedRowKeys.entries()) {
+@@ -3784,6 +3794,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   return (
+     <SidebarFolderDrop>
+       <SidebarChromeHeader isElectron={isElectron} />
++      <NervSidebarTitle />
+       <SidebarContent
+         ref={sidebarContentRef}
+         className={cn(
+@@ -4068,7 +4079,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                         scopeThreadRef(thread.environmentId, thread.id),
+                       );
+                       const isCard =
+-                        section === "active" || section === "pinned" || section === "working";
++                        !NERV_CONSOLE &&
++                        (section === "active" || section === "pinned" || section === "working");
+                       const outline = outlines.get(threadKey);
+                       const rowVariant = outline
+                         ? "outline"
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 4f2ecd0084..bee2142b01 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -1,3 +1,4 @@
++import { NERV_CONSOLE } from "../../nerv/console";
+ import { copySnapshot } from "./copySnapshot";
+ import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
+ import { voiceMessageDuration } from "@t3tools/shared/speech";
+@@ -3491,12 +3492,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   );
+   const restingHiddenBlockCount = showInlineRestingControls
+     ? restingControlsHiddenBlockCount
+-    : composerControlsCollapsed
++    : composerControlsCollapsed || NERV_CONSOLE
+       ? 0
+       : expandedControlsHiddenBlockCount;
+   const iconOnlyBlockCount = showInlineRestingControls
+     ? restingControlsIconOnlyBlockCount
+-    : composerControlsCollapsed
++    : composerControlsCollapsed || NERV_CONSOLE
+       ? 0
+       : expandedControlsIconOnlyBlockCount;
+   const composerControls = (
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index 5bbb6fe4c3..8052b8b46e 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -1,4 +1,6 @@
+ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
++import { NervHeaderFacts } from "../../nerv/NervHeaderFacts";
++import { nervTitleStyle } from "../../nerv/nervTitleStyle";
+ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { contextMenuSourceOf } from "~/contextMenuSource";
+@@ -74,6 +76,8 @@ interface ChatHeaderProps {
+   onNewThreadInProject?: (() => void) | undefined;
+   onOpenProjectSettings?: (() => void) | undefined;
+   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
++  nervBranch?: string | null | undefined;
++  nervHost?: string | null | undefined;
+ }
+ 
+ function resolveRenameCommit(input: {
+@@ -102,6 +106,8 @@ export const ChatHeader = memo(function ChatHeader({
+   onNewThreadInProject,
+   onOpenProjectSettings,
+   onFindInThread,
++  nervBranch,
++  nervHost,
+ }: ChatHeaderProps) {
+   const gt = useGT();
+   const m = useMessages();
+@@ -444,7 +450,11 @@ export const ChatHeader = memo(function ChatHeader({
+               }
+               label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
+             >
+-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
++              <h2
++                className="min-w-0"
++                dir={textDirection(activeThreadTitle)}
++                style={nervTitleStyle(activeThreadTitle)}
++              >
+                 <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+               </h2>
+               <ChevronDownIcon
+@@ -460,6 +470,7 @@ export const ChatHeader = memo(function ChatHeader({
+                   aria-label={activeThreadTitle}
+                   className="min-w-0 flex-1"
+                   dir={textDirection(activeThreadTitle)}
++                  style={nervTitleStyle(activeThreadTitle)}
+                 />
+               }
+               label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
+@@ -485,6 +496,7 @@ export const ChatHeader = memo(function ChatHeader({
+             </SharedTooltipTrigger>
+           ) : null}
+         </WorkspaceBreadcrumbItem>
++        <NervHeaderFacts branch={nervBranch} host={nervHost} />
+       </WorkspaceBreadcrumb>
+       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+     </div>
+diff --git a/apps/web/src/components/chat/ComposerControlsBar.tsx b/apps/web/src/components/chat/ComposerControlsBar.tsx
+index 4eb5246d52..c00f254c55 100644
+--- a/apps/web/src/components/chat/ComposerControlsBar.tsx
++++ b/apps/web/src/components/chat/ComposerControlsBar.tsx
+@@ -1,3 +1,4 @@
++import { NERV_CONSOLE } from "../../nerv/console";
+ import type { ChatComposerProps } from "./ChatComposer";
+ import type { PromptUltrathink } from "./TraitsPicker";
+ import type { ProviderInstanceEntry } from "../../providerInstances";
+@@ -140,7 +141,7 @@ export function ComposerControlsBar(props: {
+     overflowShowsPermissions,
+     pickerOwnsModeShortcut,
+   } = resolveComposerControlsOwnership({
+-    matchesDefault: accessMatchesDefault || props.permissionsShownInStrip,
++    matchesDefault: !NERV_CONSOLE && (accessMatchesDefault || props.permissionsShownInStrip),
+     collapsed: composerControlsCollapsed,
+     measuredHiddenBlockCount,
+   });
+diff --git a/apps/web/src/components/chat/ComposerPendingApprovalActions.tsx b/apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
+index b45d0f839c..f39acda102 100644
+--- a/apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
++++ b/apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
+@@ -1,4 +1,5 @@
+ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
++import { NervApprovalKeys } from "../../nerv/NervApproval";
+ import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+ import type {
+   ProviderApprovalDecision,
+@@ -22,6 +23,8 @@ interface ComposerPendingApprovalActionsProps {
+   canRespond: boolean;
+   disabled?: boolean;
+   options?: ReadonlyArray<ProviderApprovalOption> | undefined;
++  /** Show the main answers as the console's large keys. */
++  large?: boolean;
+   onRespondToApproval: (
+     requestId: RuntimeRequestId,
+     decision: ProviderApprovalDecision,
+@@ -52,6 +55,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
+   disabled = false,
+   options: providerOptions,
+   onRespondToApproval,
++  large = false,
+ }: ComposerPendingApprovalActionsProps) {
+   const gt = useGT();
+   const m = useMessages();
+@@ -67,12 +71,21 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
+     (option) =>
+       option.decision !== "decline" &&
+       option.decision !== "accept" &&
++      (!large || option.decision !== "acceptForSession") &&
+       (option.scope !== "project" || canRememberApproval),
+   );
+ 
+   return (
+     <>
+-      {primaryOptions.map((option) => {
++      {large ? (
++        <NervApprovalKeys
++          requestId={requestId}
++          options={options}
++          disabled={disabled || isResponding || !canRespond}
++          onRespond={onRespondToApproval}
++        />
++      ) : null}
++      {(large ? [] : primaryOptions).map((option) => {
+         const buttonProps = {
+           disabled: disabled || isResponding || !canRespond,
+           "aria-description": option.warning,
+diff --git a/apps/web/src/components/chat/ComposerPrimaryActions.tsx b/apps/web/src/components/chat/ComposerPrimaryActions.tsx
+index 59efaba6c3..d2f1a0b1d7 100644
+--- a/apps/web/src/components/chat/ComposerPrimaryActions.tsx
++++ b/apps/web/src/components/chat/ComposerPrimaryActions.tsx
+@@ -8,6 +8,8 @@ import {
+   type ReactNode,
+   type Ref,
+ } from "react";
++import { NERV_CONSOLE } from "../../nerv/console";
++import { NervButtonLabel } from "../../nerv/NervButtonLabel";
+ import { msg, useGT, useMessages } from "gt-react";
+ import {
+   CheckIcon,
+@@ -188,6 +190,7 @@ function StopGenerationButton({
+             insidePendingAction ? "size-8 sm:size-7" : "size-8 sm:h-8 sm:w-8",
+           )}
+           onPointerDown={preserveComposerFocusOnPointerDown ? preventPointerFocus : undefined}
++          data-nerv-key="stop"
+           disabled={!canOperateThread || isStopDisabled}
+           onClick={onStop}
+           aria-label={stopPhase === "pending" ? gt`Stopping` : gt`Stop generation`}
+@@ -201,6 +204,7 @@ function StopGenerationButton({
+             : gt({ context: "verb, stops the running agent" })`Interrupt`
+       }
+     >
++      <NervButtonLabel kanji="停止" word="Stop" />
+       <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+         <rect x="2" y="2" width="8" height="8" rx="1.5" />
+       </svg>
+@@ -373,7 +377,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
+   const withStopButton = (action: ReactNode) => (
+     <>
+       {action}
+-      {stopPhase === "pending" || stopPhase === "timedOut"
++      {stopPhase === "pending" || stopPhase === "timedOut" || (NERV_CONSOLE && canInterrupt)
+         ? renderStopGenerationButton(false)
+         : null}
+     </>
+@@ -508,6 +512,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
+   const sendButton = (
+     <button
+       type={showResume ? "button" : "submit"}
++      data-nerv-key="send"
+       className={cn(
+         "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-full shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:inset-shadow-control-highlight hover:scale-105 active:inset-shadow-control-pressed active:shadow-none disabled:pointer-events-none disabled:shadow-none disabled:hover:scale-100 sm:h-8 sm:w-8 [&_svg]:pointer-events-none",
+         stageBackdropVariant
+@@ -542,6 +547,20 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
+           <StageBackdropButtonArt variant={stageBackdropVariant} />
+         </span>
+       ) : null}
++      <NervButtonLabel
++        kanji={showResume ? "再開" : isEditingQueuedMessage ? "変更" : "送信"}
++        word={
++          showResume
++            ? "Resume"
++            : isEditingQueuedMessage
++              ? "Update"
++              : isRunning
++                ? isQueuing
++                  ? "Queue"
++                  : "Steer"
++                : "Send"
++        }
++      />
+       {isBusyOrHeld ? (
+         <Spinner size="sm" aria-hidden="true" />
+       ) : showResume ? (
+diff --git a/apps/web/src/components/chat/MessagesTimeline.logic.ts b/apps/web/src/components/chat/MessagesTimeline.logic.ts
+index cd148954a7..47d697bca2 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.logic.ts
++++ b/apps/web/src/components/chat/MessagesTimeline.logic.ts
+@@ -98,6 +98,7 @@ import {
+   formatSearchToolLabel,
+ } from "@t3tools/shared/toolActivityCopy";
+ import { isHostPath } from "@t3tools/shared/path";
++import { nervFoldedSteps } from "../../nerv/nervStepLines";
+ 
+ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
+   if (entry.kind === "message") {
+@@ -574,6 +575,8 @@ const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
+ export type MessagesTimelineRow = MessagesTimelineRowContent & {
+   readonly continuesWorkLog?: boolean;
+   readonly historyEndOrdinal?: number | undefined;
++  /** The steps a folded row stands for, which the NERV console names in the row itself. */
++  readonly nervEntries?: ReadonlyArray<WorkLogEntry>;
+ };
+ 
+ export function timelineRowHistoryEndOrdinal(row: MessagesTimelineRow): number | undefined {
+@@ -2443,6 +2446,12 @@ export function deriveMessagesTimelineRows(
+         label: turnFold.label,
+         agents: agentsByRun.get(turnFold.runId),
+         expanded,
++        ...nervFoldedSteps(
++          [...turnFold.hiddenEntryIds].flatMap((id) => {
++            const hidden = timelineEntryById.get(id);
++            return hidden?.kind === "work" ? [hidden.entry] : [];
++          }),
++        ),
+       });
+     }
+ 
+@@ -2708,6 +2717,7 @@ export function deriveMessagesTimelineRows(
+             hasFailure:
+               latestToolEntry !== undefined &&
+               workEntryDisplayIndicatesToolFailure(latestToolEntry),
++            ...nervFoldedSteps(visibleGroupedEntries),
+           });
+           if (expanded) {
+             nextRows.push(
+@@ -2971,6 +2981,7 @@ export function deriveMessagesTimelineRows(
+         createdAt: input.activeTurnStartedAt ?? null,
+         groupId,
+         expanded,
++        ...nervFoldedSteps(groupedEntries),
+       });
+       if (expanded) {
+         nextRows.push(expandedWorkGroupRow(groupId, failedGroupAnchor.createdAt, groupedEntries));
+@@ -3355,6 +3366,8 @@ export function computeStableMessagesTimelineRows(
+   return anyChanged ? { byId: rebuiltIndex ?? previous.byId, result } : previous;
+ }
+ 
++const NO_ENTRIES: ReadonlyArray<WorkLogEntry> = [];
++
+ // Reused entries keep their references; only redecoded or rebuilt entries need deep equality.
+ function sameWorkEntries(a: ReadonlyArray<WorkLogEntry>, b: ReadonlyArray<WorkLogEntry>): boolean {
+   if (a.length === b.length && a.every((entry, index) => entry === b[index])) return true;
+@@ -3363,6 +3376,7 @@ function sameWorkEntries(a: ReadonlyArray<WorkLogEntry>, b: ReadonlyArray<WorkLo
+ 
+ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {
+   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
++  if (!sameWorkEntries(a.nervEntries ?? NO_ENTRIES, b.nervEntries ?? NO_ENTRIES)) return false;
+ 
+   switch (a.kind) {
+     case "working":
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index 8d2ee4c089..cd333cb361 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -24,6 +24,8 @@ import { AudioPreviewUnmountContext } from "../files/AudioPreview";
+ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
+ import { MarkdownFindContext } from "./markdownFindContext";
+ import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
++import { hasNervSteps } from "../../nerv/nervStepLines";
++import { NervStepGroup } from "../../nerv/NervStepGroup";
+ import { WorkLogBlock, WorkLogRow } from "./WorkLog";
+ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+ import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+@@ -2389,6 +2391,17 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
+   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
+     ctx.onToggleTurnFold(row.runId),
+   );
++  if (hasNervSteps(row.nervEntries) && !loading && !error) {
++    return (
++      <NervStepGroup
++        entries={row.nervEntries}
++        note={row.label}
++        label={row.label}
++        expanded={row.expanded}
++        onToggle={toggle}
++      />
++    );
++  }
+ 
+   return (
+     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index 510a3b9860..6d61e81c37 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -442,7 +442,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+   );
+ }
+ 
+-function limitReading(
++export function limitReading(
+   window: ServerProviderUsageWindow | LimitPoolWindow,
+   now: number,
+   showUsed: boolean,
+diff --git a/apps/web/src/components/chat/ThreadTimeline.tsx b/apps/web/src/components/chat/ThreadTimeline.tsx
+index 33ee22ae33..99e5410dfe 100644
+--- a/apps/web/src/components/chat/ThreadTimeline.tsx
++++ b/apps/web/src/components/chat/ThreadTimeline.tsx
+@@ -2,6 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { type ComponentProps, useLayoutEffect } from "react";
+ import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
+ import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
++import { withoutTerminalTwins } from "../../nerv/nervSteps";
+ import { useThreadNodes, useTimelineVisibleTurnItems } from "../../state/entities";
+ import {
+   peekRememberedThreadTimeline,
+@@ -38,7 +39,7 @@ export function ThreadTimeline({
+   syncing: boolean;
+   detailLoading: boolean;
+ }) {
+-  const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
++  const visibleTurnItems = withoutTerminalTwins(useTimelineVisibleTurnItems(threadDetailRef));
+   const nodes = useThreadNodes(threadDetailRef);
+   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
+   const serverEntries = useIncrementalTimelineEntries(
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index 87205d86e5..1b199c17a5 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -53,7 +53,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+ 
+   return (
+     <>
+-      <div className="relative min-w-0 px-1 py-0.5">
++      <div
++        className="relative min-w-0 px-1 py-0.5"
++        data-nerv-answer-box={row.showAssistantMeta ? "" : undefined}
++      >
+         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+         <div
+           data-thread-find-text="true"
+diff --git a/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx b/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx
+index c19e7d46b9..85db1c32a9 100644
+--- a/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx
++++ b/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx
+@@ -4,6 +4,8 @@ import {
+   PUSH_HOOKS_APPROVAL_LABEL,
+   PUSH_HOOKS_APPROVAL_QUESTION,
+ } from "@t3tools/client-runtime/state/thread-requests";
++import { NERV_CONSOLE } from "../../nerv/console";
++import { NervApprovalAlarm } from "../../nerv/NervApproval";
+ import { msg, T, useMessages, type Msg } from "gt-react";
+ import { ShieldIcon } from "lucide-react";
+ import { memo, use } from "react";
+@@ -45,8 +47,10 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
+       role="group"
+       aria-label={m(label)}
+       data-v2-item-type="approval_request"
+-      className="my-1.5 flex min-w-0 flex-col gap-2.5 rounded-xl border border-border/60 bg-card p-3 text-xs"
++      data-nerv-approval
++      className="my-1.5 flex min-w-0 flex-col gap-2.5 text-xs"
+     >
++      <NervApprovalAlarm kind={m(presentation.detailLabel)} />
+       <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
+         <div className="flex min-w-0 flex-1 items-start gap-2">
+           <ShieldIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+@@ -100,7 +104,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
+       ) : null}
+       {canRespond ? (
+         onRespondToApproval ? (
+-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
++          <div data-nerv-keys className="flex min-w-0 items-stretch gap-3">
+             <ComposerPendingApprovalActions
+               environmentId={activeThreadEnvironmentId}
+               requestId={approval.requestId}
+@@ -108,6 +112,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
+               isResponding={respondingRequestIds.includes(approval.requestId)}
+               canRespond={canRespond}
+               options={approval.options}
++              large={NERV_CONSOLE}
+               onRespondToApproval={onRespondToApproval}
+             />
+           </div>
+diff --git a/apps/web/src/components/chat/TimelineWorkEntryRow.tsx b/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+index 130b149b60..7f1c5d1c97 100644
+--- a/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
++++ b/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+@@ -1,4 +1,6 @@
+ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
++import { NervToolChip, NervToolLabel } from "../../nerv/NervToolLabel";
++import { splitToolLabel } from "../../nerv/nervToolRow";
+ import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
+ import { WorkLogDetails, WorkLogRow } from "./WorkLog";
+ import {
+@@ -708,6 +710,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
+         ? "text-secondary-label"
+         : "text-foreground/80";
+   const threadLabel = isReasoning ? null : threadReadLabel(previewText, workEntry, threadTarget, m);
++  const [onlyPart] = threadNames.parts;
++  const nervLabel =
++    threadNames.parts.length === 1 && typeof onlyPart === "string"
++      ? splitToolLabel(onlyPart)
++      : null;
+   const accessiblePreview = [threadLabel?.text ?? previewText, answerPreview]
+     .filter(Boolean)
+     .join(": ");
+@@ -815,6 +822,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
+                 </>
+               ) : threadLabel ? (
+                 <ThreadReadLabel label={threadLabel} linked={ctx.threadRef !== null} />
++              ) : nervLabel !== null ? (
++                <NervToolLabel {...nervLabel} />
+               ) : (
+                 threadNames.parts.map((part) =>
+                   typeof part === "string" ? part : threadLink(part),
+@@ -897,6 +906,19 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
+           !toolIconAcceptsTint(entryToolIcon) ? (
+             <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
+           ) : null}
++          {workLogEntryIsToolLike(workEntry) && !isReasoning ? (
++            <NervToolChip
++              state={
++                showFailedIndicator
++                  ? "failed"
++                  : workEntry.toolLifecycleStatus === "inProgress"
++                    ? "running"
++                    : "done"
++              }
++              since={workEntry.createdAt}
++              output={item?.type === "command_execution" ? item.output : undefined}
++            />
++          ) : null}
+           {canExpandProjectedItem ? (
+             <span
+               className={cn(
+diff --git a/apps/web/src/components/chat/TimelineWorkGroupRows.tsx b/apps/web/src/components/chat/TimelineWorkGroupRows.tsx
+index d3f2bbd0e1..bd50572af7 100644
+--- a/apps/web/src/components/chat/TimelineWorkGroupRows.tsx
++++ b/apps/web/src/components/chat/TimelineWorkGroupRows.tsx
+@@ -1,4 +1,9 @@
+ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
++import { NERV_CONSOLE } from "../../nerv/console";
++import { hasNervSteps } from "../../nerv/nervStepLines";
++import { NervStepGroup } from "../../nerv/NervStepGroup";
++import { NervToolChip, NervToolLabel } from "../../nerv/NervToolLabel";
++import { liveCommandLabel, splitToolLabel } from "../../nerv/nervToolRow";
+ import {
+   type WorkEntryIconName,
+   toolGroupSummaryIconName,
+@@ -542,6 +547,16 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
+   );
+   const { groupId } = row;
+   if (groupId === undefined) return activity;
++  if (hasNervSteps(row.nervEntries)) {
++    return (
++      <NervStepGroup
++        entries={row.nervEntries}
++        label={label}
++        expanded={row.expanded === true}
++        onToggle={() => ctx.onToggleWorkGroup(groupId, row.id)}
++      />
++    );
++  }
+   return (
+     <button
+       type="button"
+@@ -563,6 +578,7 @@ function LiveActivityRow({
+   failed = false,
+   active = false,
+   shimmer = false,
++  since,
+ }: {
+   label: ReactNode;
+   /** The direction of a label the agent wrote. */
+@@ -574,6 +590,8 @@ function LiveActivityRow({
+   failed?: boolean;
+   active?: boolean;
+   shimmer?: boolean;
++  /** When the step began, while it runs. */
++  since?: string | undefined;
+ }) {
+   const animated = active && !failed;
+   const showShimmer = animated && shimmer;
+@@ -591,6 +609,7 @@ function LiveActivityRow({
+         failed={failed}
+         announceFailure={failed}
+         active={animated && !shimmer}
++        since={since}
+       />
+       {showShimmer ? (
+         <ActivityShimmerOverlay>
+@@ -618,6 +637,7 @@ function LiveActivityContent({
+   announceFailure = false,
+   active = false,
+   highlighted = false,
++  since,
+ }: {
+   label: ReactNode;
+   dir?: TextDirection | undefined;
+@@ -628,10 +648,12 @@ function LiveActivityContent({
+   announceFailure?: boolean;
+   active?: boolean;
+   highlighted?: boolean;
++  since?: string | undefined;
+ }) {
+   const gt = useGT();
+   const showTrailingFailureMark =
+     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
++  const nervLabel = typeof label === "string" ? splitToolLabel(label) : null;
+ 
+   return (
+     <WorkLogRow
+@@ -671,14 +693,20 @@ function LiveActivityContent({
+           )}
+           dir={dir}
+         >
+-          {label}
+-          {active ? (
++          {nervLabel === null ? label : <NervToolLabel {...nervLabel} />}
++          {active && nervLabel === null ? (
+             <ActivityShimmerOverlay className="truncate">{label}</ActivityShimmerOverlay>
+           ) : null}
+         </span>
+       }
+       trailing={
+-        showTrailingFailureMark ? (
++        nervLabel !== null ? (
++          <NervToolChip
++            state={failed ? "failed" : since === undefined ? "done" : "running"}
++            since={since ?? ""}
++            output={undefined}
++          />
++        ) : showTrailingFailureMark ? (
+           <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
+         ) : null
+       }
+@@ -700,7 +728,9 @@ export function LiveWorkEntryTimelineRow({
+     ctx.activeThreadEnvironmentId,
+     ctx.threadRef !== null,
+   );
+-  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m, ctx.windowsHost);
++  const label =
++    liveCommandLabel(row.entry) ??
++    liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m, ctx.windowsHost);
+   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
+ 
+   const item = row.entry.projectedItem?.item;
+@@ -713,6 +743,17 @@ export function LiveWorkEntryTimelineRow({
+     row.thought && !row.expanded
+       ? liveThoughtLine(row.thought.detail ?? "", sliceThoughtPreviewSource)
+       : "";
++  if (NERV_CONSOLE) {
++    return (
++      <NervStepGroup
++        entries={row.groupedEntries}
++        live={ctx.pendingApprovals.size === 0}
++        label={threadLabel?.text ?? label}
++        expanded={row.expanded}
++        onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
++      />
++    );
++  }
+   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
+   const thoughtPreview =
+     !thoughtIsStatus && row.entry.itemType === "reasoning"
+@@ -791,6 +832,7 @@ export function LiveWorkEntryTimelineRow({
+         toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon ?? serverIcon}
+         failed={failed}
+         active={row.active}
++        since={row.entry.toolLifecycleStatus === "inProgress" ? row.entry.createdAt : undefined}
+       />
+     </button>
+   );
+@@ -803,6 +845,16 @@ export function WorkGroupToggleTimelineRow({
+ }) {
+   const ctx = use(TimelineRowCtx);
+   const serverIcon = useMcpServerIcon(row.toolSourceKey);
++  if (hasNervSteps(row.nervEntries)) {
++    return (
++      <NervStepGroup
++        entries={row.nervEntries}
++        label={row.summary}
++        expanded={row.expanded}
++        onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
++      />
++    );
++  }
+   return (
+     <WorkGroupHeader
+       label={row.summary}
+diff --git a/apps/web/src/components/chat/threadDetailsCardLayout.ts b/apps/web/src/components/chat/threadDetailsCardLayout.ts
+index 2fc2453a4d..c23a452618 100644
+--- a/apps/web/src/components/chat/threadDetailsCardLayout.ts
++++ b/apps/web/src/components/chat/threadDetailsCardLayout.ts
+@@ -1,5 +1,6 @@
+ import type { PreviewMiniPlayerFrame } from "../preview/previewMiniPlayerLayout";
+ import { DETAILS_CARD_CLEARANCE } from "./chatCanvasLayout";
++import { NERV_CONSOLE } from "../../nerv/console";
+ 
+ export const THREAD_DETAILS_CARD_GAP = 12;
+ 
+@@ -31,6 +32,8 @@ export function resolveThreadDetailsCardLayout({
+   overlapsDetailsCard?: boolean;
+   topInset?: number;
+ }) {
++  // The MAGI panel holds the side of the chat, so the details card always opens as a popover.
++  if (NERV_CONSOLE) return null;
+   const gap = THREAD_DETAILS_CARD_GAP;
+   const x = container.width - width - gap;
+   // The transition ends are sampled once, so a resize mid-animation can leave them
+diff --git a/apps/web/src/components/sidebar/SidebarDraftBlock.tsx b/apps/web/src/components/sidebar/SidebarDraftBlock.tsx
+index d075aa79b9..9c8f620157 100644
+--- a/apps/web/src/components/sidebar/SidebarDraftBlock.tsx
++++ b/apps/web/src/components/sidebar/SidebarDraftBlock.tsx
+@@ -1,3 +1,4 @@
++import { NervRowNumber } from "../../nerv/NervRowNumber";
+ import { discardComposerDraft } from "../../lib/discardComposerDraft";
+ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ContextMenuSource } from "@t3tools/contracts/ipc";
+@@ -243,6 +244,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
+           className="relative z-10 h-(--sidebar-card-height) px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)"
+           style={{ "--sidebar-card-height": props.cardHeight } as CSSProperties}
+         >
++          <NervRowNumber threadKey={`draft:${draftId}`} />
+           <div className="flex h-5 min-w-0 items-center gap-1.5">
+             <SquarePenIcon aria-hidden className={draftPenClassName} />
+             {props.project ? (
+diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+index c0100efffe..362ef16004 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -1,4 +1,6 @@
+ import { formatModelSlugName } from "@t3tools/shared/model";
++import { NervRowNumber } from "../../nerv/NervRowNumber";
++import { NervStatusChip, nervRowTone } from "../../nerv/NervThreadStatus";
+ import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
+ import { useAtomMount, useAtomValue } from "@effect/atom-react";
+ import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
+@@ -1134,7 +1136,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     isActive: props.isActive,
+     isSelected,
+   });
+-  const isWokeStatus = topStatus?.icon === "woke";
+ 
+   const branchMismatch = resolveLocalCheckoutBranchMismatch({
+     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
+@@ -1965,6 +1966,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                     : "sidebar-row-slim"
+               }
+               aria-busy={isRegeneratingTitle || undefined}
++              data-nerv-row={nervRowTone(topStatus?.icon)}
++              data-nerv-active={props.isActive ? "" : undefined}
++              data-nerv-section={variantAction}
+               className={cn(
+                 rowSurfaceClassName,
+                 outline && skipOffscreenClassName,
+@@ -1986,6 +1990,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         >
+           {/* `contents` keeps one-line rows a single flex row. */}
+           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
++            <NervRowNumber threadKey={threadKey} />
+             {inFolder || !shows("projectIcon") ? null : (
+               <span
+                 className={cn(
+@@ -2057,18 +2062,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                       <AlarmClockIcon aria-hidden className="size-3" />
+                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
+                     </span>
+-                  ) : (inFolder || isWokeStatus) && topStatus ? (
+-                    // Folder rows have no status line, so the status takes the time slot.
+-                    // Outline rows keep the room for the title and show the icon alone.
+-                    <span
+-                      className={cn(
+-                        "inline-flex items-center gap-1 text-xs font-medium",
+-                        topStatus.className,
+-                      )}
+-                    >
+-                      <TopStatusIcon icon={topStatus.icon} />
+-                      {outline ? null : topStatus.label}
+-                    </span>
++                  ) : topStatus ? (
++                    <NervStatusChip icon={topStatus.icon} label={topStatus.label} />
+                   ) : outline ? null : (
+                     <span className="text-xs">
+                       <RelativeTimeLabel
+diff --git a/apps/web/src/components/threadSidebarWidth.ts b/apps/web/src/components/threadSidebarWidth.ts
+index cd4e6a1c35..54d15916d1 100644
+--- a/apps/web/src/components/threadSidebarWidth.ts
++++ b/apps/web/src/components/threadSidebarWidth.ts
+@@ -1,5 +1,5 @@
+ export const THREAD_SIDEBAR_WIDTH_STORAGE_KEY = "chat_thread_sidebar_width";
+-const THREAD_SIDEBAR_DEFAULT_WIDTH = 16 * 16;
++const THREAD_SIDEBAR_DEFAULT_WIDTH = 18 * 16;
+ const THREAD_SIDEBAR_MIN_WIDTH_REM = 13;
+ const THREAD_SIDEBAR_MIN_WIDTH = THREAD_SIDEBAR_MIN_WIDTH_REM * 16;
+ export const THREAD_MAIN_CONTENT_MIN_WIDTH = 40 * 16;
+diff --git a/apps/web/src/hooks/useTheme.ts b/apps/web/src/hooks/useTheme.ts
+index 42b1c53ab6..5439e52926 100644
+--- a/apps/web/src/hooks/useTheme.ts
++++ b/apps/web/src/hooks/useTheme.ts
+@@ -1,4 +1,5 @@
+ import * as Function from "effect/Function";
++import { NERV_CONSOLE } from "../nerv/console";
+ import type { DesktopBridge } from "@t3tools/contracts/ipc";
+ import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
+ import * as Schema from "effect/Schema";
+@@ -40,6 +41,14 @@ type DesktopThemeBridge = Pick<DesktopBridge, "setTheme">;
+ 
+ const STORAGE_KEY = "t3code:theme";
+ const MEDIA_QUERY = "(prefers-color-scheme: dark)";
++const NERV_THEME_SNAPSHOT: ThemeSnapshot = {
++  theme: "dark",
++  resolvedTheme: "dark",
++  systemDark: false,
++  followSystem: false,
++  appearanceMode: "dark",
++  themeHalves: null,
++};
+ const DEFAULT_THEME_SNAPSHOT: ThemeSnapshot = {
+   theme: "system",
+   resolvedTheme: "light",
+@@ -414,6 +423,8 @@ function readSnapshot({
+   onReadFailure,
+   theme = getStored(onReadFailure),
+ }: { onReadFailure?: () => void; theme?: Theme } = {}): ThemeSnapshot {
++  // The NERV console has one look. Saved theme choices stay stored for the bundled frontend.
++  if (NERV_CONSOLE) return (lastSnapshot ??= NERV_THEME_SNAPSHOT);
+   const appearanceMode = readAppearanceModePreference(theme, onReadFailure);
+   const followSystem = appearanceMode === "system";
+   const systemDark = followSystem ? getSystemDark() : false;
+diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
+index 21a4ca668d..2feeb50a6c 100644
+--- a/apps/web/src/main.tsx
++++ b/apps/web/src/main.tsx
+@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
+ 
+ import "@fontsource-variable/inter";
+ import "./index.css";
++import "./nerv/nerv.css";
+ 
+ import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
+ import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
+diff --git a/apps/web/src/themePalette.ts b/apps/web/src/themePalette.ts
+index 92977d0ab2..5a6d2c462d 100644
+--- a/apps/web/src/themePalette.ts
++++ b/apps/web/src/themePalette.ts
+@@ -1,4 +1,6 @@
+ import type { EnvironmentTheme } from "@t3tools/contracts/server";
++import { NERV_CONSOLE } from "./nerv/console";
++import { NERV_SYNTAX } from "./nerv/nervSyntax";
+ import * as Equal from "effect/Equal";
+ import * as Option from "effect/Option";
+ import * as Schema from "effect/Schema";
+@@ -135,6 +137,7 @@ const themeSyntaxListeners = new Set<() => void>();
+ let appliedThemeSyntax: ThemeDefinition["syntax"];
+ 
+ export function getAppliedThemeSyntax(appearance: ThemeAppearance): ThemeSyntax | undefined {
++  if (NERV_CONSOLE) return NERV_SYNTAX;
+   return appliedThemeSyntax?.[appearance];
+ }
+ 
+diff --git a/apps/web/src/vite-env.d.ts b/apps/web/src/vite-env.d.ts
+index 7755de0dcd..cc3b5b49b4 100644
+--- a/apps/web/src/vite-env.d.ts
++++ b/apps/web/src/vite-env.d.ts
+@@ -18,6 +18,7 @@ interface ImportMetaEnv {
+   readonly VITE_RELAY_OTLP_TRACES_TOKEN: string;
+   readonly T3CODE_DESKTOP_UPDATE_REPOSITORY: string;
+   readonly APP_VERSION: string;
++  readonly VITE_NERV_OPERATOR?: string;
+ }
+ 
+ interface ImportMeta {
+diff --git a/vite.config.ts b/vite.config.ts
+index af47b26e7c..c3169a8c7a 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -968,6 +968,14 @@ export default defineConfig({
+           "t3code/no-mobile-uniwind-theme-escape-hatches": ["error", { allowUniwindTheme: true }],
+         },
+       },
++      {
++        // This skin styles itself from nerv.css, and its fixed labels are artwork.
++        files: ["apps/web/src/nerv/**"],
++        rules: {
++          "shadcn/no-unknown-classes": "off",
++          "t3code/no-untranslated-copy": "off",
++        },
++      },
+     ],
+     options: {
+       reportUnusedDisableDirectives: "error",
